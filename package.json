@@ -1,0 +1,22 @@
+{
+  "name": "agence-website",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "prepare:jet": "/Applications/Blender.app/Contents/MacOS/Blender -b -Y --factory-startup assets-src/sources/free-fighter-jet-collection-low-poly/source/LowPoly1.blend --python tools/blender/prepare_f22.py",
+    "capture:liveries": "node tools/capture-liveries.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "lil-gui": "^0.21.0",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "vite": "^8.4.6"
+  }
+}

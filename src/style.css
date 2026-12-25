@@ -1,0 +1,72 @@
+/* Provisional hero styling — the real typography and layout come in the hero UI step. */
+:root {
+  color-scheme: dark;
+  --ink: #f4f7f8;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #6f9aa5;
+  overflow: hidden;
+}
+
+.hero {
+  position: relative;
+  height: 100svh;
+  overflow: hidden;
+}
+
+#film {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.hero__title {
+  /* Same title as the jellyfish hero (Geist 450, pure white, crisp): left, vertically centred,
+     about 6.5 % of the screen width, two lines. */
+  position: absolute;
+  left: 7.2vw;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  color: #fff;
+  font-family: 'Geist Variable', 'Geist', system-ui, sans-serif;
+  font-weight: 450;
+  font-size: min(6.46vw, 14.25vh);
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  white-space: nowrap;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: geometricPrecision;
+  opacity: 0;
+  transition: opacity 1.6s ease 0.4s;
+  pointer-events: none;
+}
+
+.hero__title span { display: block; }
+.is-ready .hero__title { opacity: 1; }
+.is-capture .hero__title { transition: none; }
+.no-title .hero__title { display: none; }
+
+/* phone (under 480 px, as in the jellyfish hero): bigger, at the bottom, 24 px margin */
+@media (max-width: 479.98px) {
+  .hero__title { left: 24px; top: 73.5%; font-size: 10.45vw; }
+}
+
+/* caption for comparison captures (?caption=...) */
+.caption {
+  position: fixed;
+  left: 24px;
+  bottom: 20px;
+  padding: 6px 10px 7px;
+  border-radius: 4px;
+  background: rgba(8, 20, 24, 0.55);
+  color: #fff;
+  font: 500 22px/1 'Geist Variable', system-ui, sans-serif;
+  letter-spacing: -0.01em;
+}

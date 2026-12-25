@@ -1,0 +1,15 @@
+node_modules
+dist
+.DS_Store
+__pycache__/
+*.pyc
+.claude/
+
+# generated, or too large for the repository: raw frames, wave simulations, Blender scenes
+captures/raw
+captures/**/*.html
+assets-src/
+*.blend1
+
+# reference images collected from the web: not ours to publish
+ref/

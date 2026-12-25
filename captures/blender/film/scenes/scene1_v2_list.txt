@@ -1,0 +1,4 @@
+file 'scene1_v2/m01_brume_longue_focale.mp4'
+file 'scene1_v1/m02_trois_quarts_avant.mp4'
+file 'scene1_v1/m03_drone_descente.mp4'
+file 'scene1_v1/m04_profil_descente.mp4'

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en" class="is-capture">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Still + title</title>
+    <style>#film { object-fit: cover; }</style>
+  </head>
+  <body>
+    <!-- A rendered still (Blender) behind the real hero title, to judge frames as they will look on the site.
+         Usage: /lab/still.html?src=/captures/blender/shot1_etape0_1600x900.png -->
+    <section class="hero">
+      <img id="film" alt="" />
+      <h1 class="hero__title"><span>Turn your ideas</span> <span>into reality.</span></h1>
+    </section>
+    <script type="module">
+      import '@fontsource-variable/geist/wght.css';
+      import '/src/style.css';
+      const img = document.getElementById('film');
+      img.src = new URLSearchParams(location.search).get('src');
+      await Promise.all([img.decode(), document.fonts.load('450 64px "Geist Variable"')]);
+      document.documentElement.classList.add('is-ready');
+      window.__ready = true;
+    </script>
+  </body>
+</html>

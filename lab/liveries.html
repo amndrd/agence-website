@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:," />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Lab — Liveries</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      #caption {
+        position: fixed; left: 28px; bottom: 24px; color: #fff;
+        font: 500 15px/1.35 ui-sans-serif, system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+        letter-spacing: 0.02em; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6); pointer-events: none;
+      }
+      #caption b { display: block; font-size: 22px; font-weight: 600; letter-spacing: 0.01em; }
+      #caption span { opacity: 0.7; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <div id="caption"></div>
+    <script type="module" src="/src/lab/liveries.js"></script>
+  </body>
+</html>

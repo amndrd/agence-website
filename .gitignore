@@ -13,3 +13,8 @@ assets-src/
 
 # reference images collected from the web: not ours to publish
 ref/
+background/
+
+# earlier web copies of the film, no longer played by any page
+public/film/c14-web.mp4
+public/film/film-v1-web.mp4

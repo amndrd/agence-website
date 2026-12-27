@@ -193,6 +193,17 @@ if FLIGHT == 'v2':
     import coverage as _cov          # plan B: every camera over the whole flight (tools/blender/coverage.py)
     EXTRA_SHOTS = EXTRA_SHOTS + _cov.shots() + _cov.sims()
 
+elif FLIGHT == 'loop':
+    # the hero's loop (tools/blender/loop_flight.py): a straight flight that comes back as it was every LOOP_T s
+    import loop_flight as _loop
+    state = _loop.state
+    END = _loop.END
+    SPEED = _loop.SPEED
+    SUN_TIME = _loop.SUN_TIME
+    LOOP_T = _loop.LOOP_T
+    SHOTS = []
+    EXTRA_SHOTS = list(_loop.SHOTS)
+
 
 def frame_of(t):
     return int(round(t * FPS)) + 1

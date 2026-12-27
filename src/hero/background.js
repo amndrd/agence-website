@@ -5,8 +5,8 @@ import { playIntroThenLoop } from './loop-source.js';
 export const INTRO = { src: '/film/hero-intro.mp4', duration: 102 / 24 };
 export const LOOP = { src: '/film/hero-loop.mp4', duration: 240 / 24 };
 
-// The Full HD loop is there; its intro is still rendering, and the test one is smaller: the loop plays alone until then.
-const WITH_INTRO = false;
+// false: the loop plays alone.
+const WITH_INTRO = true;
 // ?image in the address: one fixed Full HD frame of the film (the loop's first) instead of the film.
 const STILL = '/film/hero-still.png';
 

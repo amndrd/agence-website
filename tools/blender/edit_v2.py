@@ -48,11 +48,35 @@ SCENES = [
     ('Le virage serré et la sortie', [
         ('s11_virage_serre_interieur', 51.8, 53.0, dict(tref=52.5)),
         ('s12_plongee_virage', 53.0, 54.0, dict(tref=53.5)),
-        ('s21_orbite_virage', 54.0, 56.0, {}),
+        # it swept -150 deg past the nose to the plane's right: the flight flipped on screen mid-shot. Now the other
+        # way, front-left to rear-left, ending behind the plane as the chase that follows
+        ('s21_orbite_virage', 54.0, 56.0, dict(orbit=130.0)),
         ('s22_poursuite_sortie', 56.0, 58.6, {}),
         ('s13_sortie_soleil', 58.6, 61.0, dict(tref=58.8)),
     ]),
 ]
+
+
+# the user (2026-12-26): the whole film with the plane flying toward the right of the frame in every shot. The
+# film is rendered with every side camera on the plane's left (it then flies right to left), and the film is
+# mirrored at encoding, as the coverage is. These stock cameras stood on the plane's right: they are mirrored
+MIRRORED = {'s17_gros_plan_aile', 's18_helico_arc', 's05_profil_large_rasant', 's07_grue_courbe', 's09_passage_camera',
+            's10_frole_objectif', 's12_plongee_virage'}
+
+
+def mirror(cam):
+    """The same camera on the plane's other side (left <-> right)."""
+    c = dict(cam)
+    for k in ('off', 'off_end', 'look'):
+        if c.get(k) is not None:
+            v = list(c[k])
+            v[1] = -v[1]
+            c[k] = tuple(v)
+    if 'shift' in c:
+        c['shift'] = (-c['shift'][0], c['shift'][1])
+    if 'orbit' in c:
+        c['orbit'] = -c['orbit']
+    return c
 
 
 # the wave simulations of the edit: one per scene for the close shots (the wake is one, whatever the camera),
@@ -111,6 +135,8 @@ def edit():
             if 'water' in cam:                        # so are the look's settings (water, light)
                 s['look'] = dict(s['look'], **cam.pop('water'))
             s['cam'] = dict(s['cam'], **cam)
+            if name in MIRRORED:
+                s['cam'] = mirror(s['cam'])
             out.append(s)
     return out
 

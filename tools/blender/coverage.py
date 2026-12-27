@@ -30,7 +30,7 @@ def mirror(cam):
     """The same camera on the plane's other side (left <-> right)."""
     c = dict(cam)
     for k in ('off', 'off_end', 'look'):
-        if k in c:
+        if c.get(k) is not None:
             v = list(c[k])
             v[1] = -v[1]
             c[k] = tuple(v)
@@ -57,7 +57,11 @@ CAMERAS = [
     ('c11', 's11_virage_serre_interieur', 'relay', {}, False, 3.0, False),
     ('c12', 's12_plongee_virage', 'relay', {}, True, 3.5, True),
     ('c13', 's13_sortie_soleil', 'relay', {}, False, 4.0, False),
-    ('c14', 's14_trois_quarts_avant', 'cycle', {}, True, 5.0, False),
+    # the user (2026-12-26): the back-and-forth every 5 s is too repetitive; the camera now drifts slowly and
+    # irregularly along the stock move (three-quarter front <-> near profile), the loop closing at 61 s.
+    # The cycling take is kept aside (captures/raw/couverture_c14_aller_retour)
+    ('c14', 's14_trois_quarts_avant', 'follow', dict(wander=dict(mid=0.5, waves=((0.21, 30.5, 0.0), (0.14, 61.0 / 3, 0.0)))),
+     True, None, False),
     ('c15', 's15_profil_descente', 'follow', {}, False, None, False),
     ('c17', 's17_gros_plan_aile', 'follow', {}, True, None, False),
     ('c18', 's18_helico_arc', 'follow', {}, True, None, True),

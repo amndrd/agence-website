@@ -90,7 +90,7 @@ def render(num, scene_no):
         r = subprocess.run([BLENDER, '-b', '-Y', '--factory-startup', '--python', os.path.join(HERE, 'film_scene.py'), '--',
                             '--shot', ','.join(w['name'] for w in ws), '--wake', os.path.relpath(sim_dir(sim), ROOT),
                             '--quality', 'previs', '--res', RES, '--samples', SAMPLES, '--frames', f'{f0},{f1}',
-                            '--step', str(STEP), '--out', os.path.relpath(raw, ROOT)],
+                            '--step', str(STEP), '--keep', '--out', os.path.relpath(raw, ROOT)],
                            cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT)
     n = len(range(f0, f1 + 1, STEP))
     print(f'[coverage] {num} scene {scene_no}: {n} frames in {time.time() - t:.0f} s (exit {r.returncode})', flush=True)

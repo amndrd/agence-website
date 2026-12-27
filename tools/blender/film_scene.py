@@ -44,7 +44,14 @@ N_FRAMES = FD.frame_of(FD.END) - 1
 LOOK = {
     'paper_model': 'public/models/paper_plane_origami.glb',
     'jet_scale': 1.25, 'jet_clearance': 0.008,
-    'paper_color': '#f2f0ea', 'paper_translucency': 0.28,
+    'paper_color': '#f2f0ea', 'paper_translucency': 0.28, 'paper_through': '#efe6d6',
+    # the sheet's own texture: fibres and soft creases in relief, faint mottling of its colour (0: smooth)
+    'paper_relief': 0.0, 'paper_mottle': 0.0,
+    # light on the jet alone (its reflection): a rim from the low sun behind it, a cool edge from the sky, and the
+    # sunlit water's bounce on its belly (sun lamps, W/m2; 0: none)
+    'jet_rim': 0.0, 'jet_rim_az': 111.0, 'jet_rim_el': 25.0, 'jet_edge': 0.0, 'jet_edge_az': 40.0, 'jet_edge_el': 35.0,
+    'jet_bounce': 0.0, 'jet_bounce_az': 137.0, 'jet_bounce_el': -19.0, 'fstop': 0.0,
+    'jet_color': '#060607', 'jet_rough': 0.14,
     'water_roughness': 0.025, 'water_specular': 1.0,
     'wind_az': 160.0, 'wave_steep_long': 0.003, 'wave_steep_short': 0.018,
     'gust_scale': 6.0, 'gust_speed': 0.6, 'gust_calm': 0.04, 'gust_below': 1.2, 'calm_radius': (0.35, 1.2), 'water_rough_far': 0.04,
@@ -60,11 +67,18 @@ LOOK = {
     'fog_banks': (0.8, 90.0, 2.5), 'fog_step': 4.0, 'mist_glow': 0.3,
     'fill_power': 5.0, 'fill_color': '#dde7ee',
     'exposure': 0.7, 'look': 'AgX - Base Contrast', 'vignette': 0.3,
+    # a cinema lens (the hero's loop): a soft bloom around the brightest light, a hint of colour fringing at the
+    # frame's edges (0: none)
+    'bloom': 0.0, 'bloom_threshold': 1.0, 'bloom_size': 0.6, 'dispersion': 0.0,
     'shutter': 0.5, 'streak_strength': 0.35,
+    # the jet's own effects, in its reflection only (the hero's loop): the afterburner's flame and its shock
+    # diamonds, the hot air shimmering behind the nozzles, the vapour trailing from the wingtips (0: none)
+    'jet_fx': 0.0, 'jet_fx_parts': 'aht', 'ab_glow': 0.06, 'ab_strength': 600.0, 'ab_length': 7.0, 'haze_ior': 1.04, 'haze_bump': 0.6,
+    'trail_density': 80.0, 'trail_step': 0.3, 'trail_mode': 'volume', 'trail_tau': 1.2, 'trail_ambient': 0.15, 'trail_length': 40.0, 'trail_glow': 0.6,
     'wake_gain': 1.0, 'wake_rough': 0.0,
     'jet_flutter': 0.0,      # share of the paper's flutter the jet keeps (0: rock steady, as a fighter)
     # the simulated waves are real relief: the water is diced finely where the camera sees it (pixels per facet)
-    'wake_disp': True, 'dicing': 1.0,
+    'wake_disp': True, 'dicing': 1.0, 'max_subdiv': 0, 'volume_bounces': None,
     # the spray torn off by the blown air (from the simulation): a veil of mist and droplets
     'spray': 1.0, 'spray_density': 22.0, 'spray_color': '#f1f4f5', 'spray_aniso': 0.65, 'spray_sun': 0.5,
     'spray_glow_aniso': 0.6, 'spray_air_min': 0.2, 'spray_base': 0.006, 'spray_rise': 0.035, 'spray_blob': 0.035,
@@ -111,6 +125,18 @@ WAKE_INFO = None
 if WAKE_DIR:
     with open(os.path.join(WAKE_DIR, 'domain.json')) as fh:
         WAKE_INFO = json.load(fh)
+# the waves far behind the plane, simulated on a larger, coarser domain (the hero's loop: they must not vanish
+# right behind it), blended with the fine domain around the plane
+WAKE_FAR = arg('wake-far')
+WAKE_FAR = os.path.join(ROOT, WAKE_FAR) if WAKE_FAR else None
+WAKE_FAR_INFO = None
+if WAKE_FAR and os.path.exists(os.path.join(WAKE_FAR, 'domain.json')):
+    with open(os.path.join(WAKE_FAR, 'domain.json')) as fh:
+        WAKE_FAR_INFO = json.load(fh)
+# the hero's loop (FILM_FLIGHT=loop): everything comes back as it was after LOOP_T s; the camera has moved
+# LOOP_DX metres along +X, so whatever is fixed in the world (waves, gusts, mist) repeats every LOOP_DX metres
+LOOP_T = getattr(FD, 'LOOP_T', 0.0)
+LOOP_DX = FD.SPEED * LOOP_T
 
 
 def lin(hexstr):
@@ -210,7 +236,7 @@ paper_mat, paper_bsdf = principled('Paper', **{'Base Color': lin(LOOK['paper_col
 nt = paper_mat.node_tree
 out = next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL')
 transl = nt.nodes.new('ShaderNodeBsdfTranslucent')
-transl.inputs['Color'].default_value = lin('#efe6d6')
+transl.inputs['Color'].default_value = lin(LOOK['paper_through'])
 mix = nt.nodes.new('ShaderNodeMixShader')
 mix.inputs['Fac'].default_value = LOOK['paper_translucency']
 nt.links.new(paper_bsdf.outputs['BSDF'], mix.inputs[1])
@@ -224,12 +250,42 @@ bump.inputs['Strength'].default_value = 0.05
 bump.inputs['Distance'].default_value = 0.0002
 nt.links.new(fib.outputs['Fac'], bump.inputs['Height'])
 nt.links.new(bump.outputs['Normal'], paper_bsdf.inputs['Normal'])
+if LOOK['paper_relief'] > 0 or LOOK['paper_mottle'] > 0:
+    pco = nt.nodes.new('ShaderNodeTexCoord')
+    pmap = nt.nodes.new('ShaderNodeMapping')          # generated coordinates, in plane lengths: the grain is not stretched
+    pmap.inputs['Scale'].default_value = [v / PAPER_LEN for v in (hi - lo)]
+    nt.links.new(pco.outputs['Generated'], pmap.inputs['Vector'])
+
+    def paper_noise(scale, detail):
+        n = nt.nodes.new('ShaderNodeTexNoise')
+        nt.links.new(pmap.outputs['Vector'], n.inputs['Vector'])
+        n.inputs['Scale'].default_value, n.inputs['Detail'].default_value = scale, detail
+        return n
+    last = bump
+    for scale, detail, dist in ((9.0, 3.0, 0.0022), (110.0, 5.0, 0.00022)):       # soft creases, then the grain
+        b2 = nt.nodes.new('ShaderNodeBump')
+        b2.inputs['Strength'].default_value = min(1.0, LOOK['paper_relief'])
+        b2.inputs['Distance'].default_value = dist * max(1.0, LOOK['paper_relief'])
+        nt.links.new(paper_noise(scale, detail).outputs['Fac'], b2.inputs['Height'])
+        nt.links.new(last.outputs['Normal'], b2.inputs['Normal'])
+        last = b2
+    nt.links.new(last.outputs['Normal'], paper_bsdf.inputs['Normal'])
+    nt.links.new(last.outputs['Normal'], transl.inputs['Normal'])
+    ramp_p = nt.nodes.new('ShaderNodeMapRange')
+    ramp_p.inputs['From Min'].default_value, ramp_p.inputs['From Max'].default_value = 0.3, 0.7
+    ramp_p.inputs['To Min'].default_value, ramp_p.inputs['To Max'].default_value = 1.0 - LOOK['paper_mottle'], 1.0
+    nt.links.new(paper_noise(60.0, 6.0).outputs['Fac'], ramp_p.inputs['Value'])
+    for sock, col in ((paper_bsdf.inputs['Base Color'], LOOK['paper_color']), (transl.inputs['Color'], LOOK['paper_through'])):
+        vm = nt.nodes.new('ShaderNodeVectorMath'); vm.operation = 'SCALE'
+        vm.inputs[0].default_value = lin(col)[:3]
+        nt.links.new(ramp_p.outputs['Result'], vm.inputs['Scale'])
+        nt.links.new(vm.outputs['Vector'], sock)
 for o in paper_meshes:
     o.data.materials.clear()
     o.data.materials.append(paper_mat)
     o.visible_glossy = False          # the water must not reflect the paper plane
 
-jet_skin, _ = principled('JetBlackGloss', **{'Base Color': lin('#060607'), 'Roughness': 0.14, 'Coat Weight': 1.0, 'Coat Roughness': 0.04})
+jet_skin, _ = principled('JetBlackGloss', **{'Base Color': lin(LOOK['jet_color']), 'Roughness': LOOK['jet_rough'], 'Coat Weight': 1.0, 'Coat Roughness': 0.04})
 jet_glass, _ = principled('JetCanopy', **{'Base Color': lin('#1b1712'), 'Roughness': 0.05, 'Coat Weight': 1.0, 'Coat Roughness': 0.02})
 jet_dark, _ = principled('JetCockpit', **{'Base Color': lin('#101112'), 'Roughness': 0.5})
 for o in jet_meshes:
@@ -304,6 +360,7 @@ for n in nozzles:
     streak_mesh(n)
 
 
+
 # ------------------------------------------------------------------ small helper to write node maths
 class Expr:
     def __init__(self, nt):
@@ -351,6 +408,21 @@ class Expr:
         return n.outputs[0]
 
 
+def loop_noise(E, nt, pos, size_x, size_y, size_z, seed=0.0):
+    """Coordinates for a 4D noise that repeats every LOOP_DX metres along X (the loop's travel): X goes round
+    a circle (two dimensions), Y and Z are the other two (no time: the pattern stays put in the world).
+    Returns (vector, w) for a 4D noise of scale 1."""
+    sep = nt.nodes.new('ShaderNodeSeparateXYZ')
+    nt.links.new(pos, sep.inputs['Vector'])
+    R = LOOP_DX / (2 * math.pi * size_x)
+    ang = E.mul(sep.outputs['X'], 2 * math.pi / LOOP_DX)
+    vec = nt.nodes.new('ShaderNodeCombineXYZ')
+    E.put(vec.inputs['X'], E.m('MULTIPLY_ADD', E.m('COSINE', ang), R, 17.0 * seed))
+    E.put(vec.inputs['Y'], E.m('MULTIPLY_ADD', E.m('SINE', ang), R, -9.0 * seed))
+    E.put(vec.inputs['Z'], E.m('MULTIPLY_ADD', sep.outputs['Y'], 1.0 / size_y, 5.0 * seed))
+    return vec.outputs['Vector'], E.m('MULTIPLY_ADD', sep.outputs['Z'], 1.0 / size_z, 3.0 * seed)
+
+
 # a marker on the water under the plane, heading along its path (local +Y behind the plane)
 wake_origin = bpy.data.objects.new('WakeOrigin', None)
 scene.collection.objects.link(wake_origin)
@@ -377,10 +449,15 @@ def graded(a, b, fine, far=4000.0, grow=1.4):
 
 if WAKE_INFO and LOOK['wake_disp']:
     import bmesh
-    lx, ly = WAKE_INFO['size']
-    cs = list(WAKE_INFO['frames'].values())
-    xs_ = graded(min(c[0] for c in cs) - lx / 2 - 0.5, max(c[0] for c in cs) + lx / 2 + 0.5, 0.2)
-    ys_ = graded(min(c[1] for c in cs) - ly / 2 - 0.5, max(c[1] for c in cs) + ly / 2 + 0.5, 0.2)
+    boxes = []
+    for info in (WAKE_INFO, WAKE_FAR_INFO):
+        if info:
+            lx, ly = info['size']
+            cs = list(info['frames'].values())
+            boxes.append((min(c[0] for c in cs) - lx / 2 - 0.5, max(c[0] for c in cs) + lx / 2 + 0.5,
+                          min(c[1] for c in cs) - ly / 2 - 0.5, max(c[1] for c in cs) + ly / 2 + 0.5))
+    xs_ = graded(min(b[0] for b in boxes), max(b[1] for b in boxes), 0.2)
+    ys_ = graded(min(b[2] for b in boxes), max(b[3] for b in boxes), 0.2)
     bm = bmesh.new()
     vg = [[bm.verts.new((x, y, 0.0)) for x in xs_] for y in ys_]
     for j in range(len(ys_) - 1):
@@ -405,7 +482,7 @@ if WAKE_INFO and LOOK['wake_disp']:
     # lens would dice the water around the camera into hundreds of millions of facets (180 mm: Blender died)
     lens_max = max(sh['cam']['lens'] for sh in BUILD)
     scene.cycles.offscreen_dicing_scale = 6.0 * max(1.0, lens_max / 26.4) ** 2
-    scene.cycles.max_subdivisions = 10 if lens_max < 60 else 8
+    scene.cycles.max_subdivisions = LOOK['max_subdiv'] or (10 if lens_max < 60 else 8)
     print(f'[film] water: {len(me.polygons)} faces, fine (20 cm) over x {xs_[0]:.0f}..{xs_[-1]:.0f}, diced at {LOOK["dicing"]} px')
     # a dark floor, a separate (undiced) object: a ray refracted into the water ends its way through the water's
     # volume there (without it the ray would never leave the volume and the water would show the sky)
@@ -449,8 +526,13 @@ wnt.links.new(geo.outputs['Position'], gmap.inputs['Vector'])
 gnz = wnt.nodes.new('ShaderNodeTexNoise')
 gnz.noise_dimensions = '4D'
 gnz.inputs['Scale'].default_value = 1.0; gnz.inputs['Detail'].default_value = 3.0; gnz.inputs['Roughness'].default_value = 0.6
-wnt.links.new(gmap.outputs['Vector'], gnz.inputs['Vector'])
-X.put(gnz.inputs['W'], X.mul(T, 0.05))
+if LOOP_T:
+    gv, gw = loop_noise(X, wnt, geo.outputs['Position'], LOOK['gust_scale'], LOOK['gust_scale'], 1.0, 1.0)
+    wnt.links.new(gv, gnz.inputs['Vector'])
+    X.put(gnz.inputs['W'], gw)
+else:
+    wnt.links.new(gmap.outputs['Vector'], gnz.inputs['Vector'])
+    X.put(gnz.inputs['W'], X.mul(T, 0.05))
 gust = X.add(LOOK['gust_calm'], X.mul(X.smoothstep(0.42, 0.62, gnz.outputs['Fac']), 1.0 - LOOK['gust_calm']))
 rng = __import__('random').Random(7)
 long_sum, short_sum = None, None
@@ -462,10 +544,31 @@ for i in range(n_trains):
     w = math.sqrt(9.81 * k + 7.28e-5 * k ** 3)
     short = lam < LOOK['gust_below']
     steep = LOOK['wave_steep_short'] if short else LOOK['wave_steep_long']
-    amp = steep / k
     spread = math.radians(15 if lam > 1.0 else 35 if lam > 0.2 else 60)
     a_i = rng.uniform(-spread, spread)
     d = Vector((wind.x * math.cos(a_i) - wind.y * math.sin(a_i), wind.x * math.sin(a_i) + wind.y * math.cos(a_i)))
+    if LOOP_T:
+        # seen from the camera, which moves LOOP_DX along X per loop, the train's phase turns by (k d.x U - w) T:
+        # its wavelength is nudged (a few per cent at most) so that this is a whole number of turns
+        def turns(kk):
+            return (kk * d.x * FD.SPEED - math.sqrt(9.81 * kk + 7.28e-5 * kk ** 3)) * LOOP_T / (2 * math.pi)
+        best = None
+        for span in (0.06, 0.15, 0.3):
+            ks = [k * (1 - span + 2 * span * j / 4000) for j in range(4001)]
+            g = [turns(kk) for kk in ks]
+            for j in range(4000):
+                lo_, hi_ = sorted((g[j], g[j + 1]))
+                for n in range(math.ceil(lo_), math.floor(hi_) + 1):
+                    kk = ks[j] + (ks[j + 1] - ks[j]) * (n - g[j]) / (g[j + 1] - g[j])
+                    if best is None or abs(kk - k) < abs(best - k):
+                        best = kk
+            if best is not None:
+                break
+        assert best is not None, lam
+        k = best
+        lam = 2 * math.pi / k
+        w = math.sqrt(9.81 * k + 7.28e-5 * k ** 3)
+    amp = steep / k
     phase = X.m('MULTIPLY_ADD', T, -w, rng.uniform(0, 2 * math.pi))
     th = X.m('MULTIPLY_ADD', px, d.x * k, X.m('MULTIPLY_ADD', py, d.y * k, phase))
     wave = X.m('COSINE', th)
@@ -484,6 +587,17 @@ wsep = wnt.nodes.new('ShaderNodeSeparateXYZ')
 wnt.links.new(wtc.outputs['Object'], wsep.inputs['Vector'])
 u, v = wsep.outputs['X'], wsep.outputs['Y']
 calm_zone = X.smoothstep(LOOK['calm_radius'][0], LOOK['calm_radius'][1], X.m('SQRT', X.add(X.mul(u, u), X.mul(v, v))))
+if BUILD[0]['cam'].get('intro'):
+    # the hero's intro: the camera is further from the plane, so the calm water reaches out to it (a gust passing there
+    # would chop up the jet's reflection); it shrinks back to the loop's as the plane comes into its place
+    import loop_flight
+    it_ = BUILD[0]['cam']['intro']
+    cz_ = calm_zone.node
+    for f_ in range(FD.frame_of(BUILD[0]['t0']) - 1, FD.frame_of(BUILD[0]['t1']) + 3):
+        k_ = max(0.0, loop_flight.catch_up((f_ - 1) / FPS - (it_['t_end'] - it_['dur']), it_))
+        for sock_, r_, grow_ in (('From Min', LOOK['calm_radius'][0], 2.4), ('From Max', LOOK['calm_radius'][1], 2.8)):
+            cz_.inputs[sock_].default_value = r_ + grow_ * k_
+            cz_.inputs[sock_].keyframe_insert('default_value', frame=f_)
 wb = wnt.nodes.new('ShaderNodeBump')
 wb.inputs['Strength'].default_value = 1.0
 wb.inputs['Distance'].default_value = 1.0
@@ -526,13 +640,49 @@ if WAKE_DIR:
     wmap.inputs['Location'].default_value = (0.5, 0.5, 0.0)
     wnt.links.new(wtc2.outputs['Object'], wmap.inputs['Vector'])
     wtex, wsc = sim_texture('wake', wmap.outputs['Vector'])
+    if WAKE_FAR_INFO:
+        far_dom = bpy.data.objects.new('WakeDomainFar', None)
+        scene.collection.objects.link(far_dom)
+        for fk, (cx, cy) in WAKE_FAR_INFO['frames'].items():
+            far_dom.location = (cx, cy, 0.0)
+            far_dom.keyframe_insert('location', frame=int(fk))
+        for fc in far_dom.animation_data.action.fcurves:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'CONSTANT'
+        ftc = wnt.nodes.new('ShaderNodeTexCoord')
+        ftc.object = far_dom
+        fmap_ = wnt.nodes.new('ShaderNodeMapping')
+        fmap_.inputs['Scale'].default_value = (1 / WAKE_FAR_INFO['size'][0], 1 / WAKE_FAR_INFO['size'][1], 1.0)
+        fmap_.inputs['Location'].default_value = (0.5, 0.5, 0.0)
+        wnt.links.new(ftc.outputs['Object'], fmap_.inputs['Vector'])
+        _wd, _first = WAKE_DIR, first
+        WAKE_DIR, first = WAKE_FAR, min(int(fk) for fk in WAKE_FAR_INFO['frames'])
+        fwtex, fwsc = sim_texture('wake', fmap_.outputs['Vector'])
+        fctex, fcsc = sim_texture('chop', fmap_.outputs['Vector'])
+        WAKE_DIR, first = _wd, _first
+        # the fine domain counts fully in its middle, fading out before its absorbing band
+        fsep = wnt.nodes.new('ShaderNodeSeparateXYZ')
+        wnt.links.new(wtc2.outputs['Object'], fsep.inputs['Vector'])
+        sp_ = WAKE_INFO['wake']['sponge']
+        hx_, hy_ = WAKE_INFO['size'][0] / 2 - sp_, WAKE_INFO['size'][1] / 2 - sp_
+        wfine = X.mul(X.smoothstep(hx_, hx_ - 1.2, X.m('ABSOLUTE', fsep.outputs['X'])),
+                      X.smoothstep(hy_, hy_ - 0.8, X.m('ABSOLUTE', fsep.outputs['Y'])))
+        wfar = X.m('SUBTRACT', 1.0, wfine)
+
+        def blend(a, b):
+            return X.add(X.mul(a, wfine), X.mul(b, wfar))
+        print(f"[film] far waves: {WAKE_FAR_INFO['size'][0]} x {WAKE_FAR_INFO['size'][1]} m, blended outside the fine domain's middle")
+    else:
+        def blend(a, b):
+            return a
+        fwsc = fcsc = None
     if LOOK['wake_disp'] and os.path.exists(os.path.join(WAKE_DIR, f'chop_{first:04d}.exr')):
         # real relief: the water moves up and down and sideways (crests sharpen), as simulated
         ctex, csc = sim_texture('chop', wmap.outputs['Vector'])
         dv = wnt.nodes.new('ShaderNodeCombineXYZ')
-        X.put(dv.inputs['X'], X.mul(csc.outputs['Red'], LOOK['wake_gain']))
-        X.put(dv.inputs['Y'], X.mul(csc.outputs['Green'], LOOK['wake_gain']))
-        X.put(dv.inputs['Z'], X.mul(wsc.outputs['Red'], LOOK['wake_gain']))
+        X.put(dv.inputs['X'], X.mul(blend(csc.outputs['Red'], fcsc.outputs['Red'] if fcsc else None), LOOK['wake_gain']))
+        X.put(dv.inputs['Y'], X.mul(blend(csc.outputs['Green'], fcsc.outputs['Green'] if fcsc else None), LOOK['wake_gain']))
+        X.put(dv.inputs['Z'], X.mul(blend(wsc.outputs['Red'], fwsc.outputs['Red'] if fwsc else None), LOOK['wake_gain']))
         vd = wnt.nodes.new('ShaderNodeVectorDisplacement')
         vd.space = 'WORLD'
         vd.inputs['Scale'].default_value = 1.0
@@ -541,8 +691,8 @@ if WAKE_DIR:
         wmat.displacement_method = 'DISPLACEMENT'
         print('[film] the simulated waves displace the water')
     wn = wnt.nodes.new('ShaderNodeCombineXYZ')
-    X.put(wn.inputs['X'], X.mul(wsc.outputs['Green'], -LOOK['wake_gain']))
-    X.put(wn.inputs['Y'], X.mul(wsc.outputs['Blue'], -LOOK['wake_gain']))
+    X.put(wn.inputs['X'], X.mul(blend(wsc.outputs['Green'], fwsc.outputs['Green'] if fwsc else None), -LOOK['wake_gain']))
+    X.put(wn.inputs['Y'], X.mul(blend(wsc.outputs['Blue'], fwsc.outputs['Blue'] if fwsc else None), -LOOK['wake_gain']))
     wn.inputs['Z'].default_value = 1.0
     wnn = wnt.nodes.new('ShaderNodeVectorMath')
     wnn.operation = 'NORMALIZE'
@@ -584,7 +734,13 @@ def shake(t, seed, amp):
     out = []
     for axis in range(3):
         r = __import__('random').Random(seed * 10 + axis)
-        out.append(amp * sum(r.uniform(0.6, 1.0) * math.sin(2 * math.pi * r.uniform(1.5, 7.0) * t + r.uniform(0, 6.3)) for _ in range(3)) / 3)
+        acc = 0.0
+        for _ in range(3):
+            a_, f_, ph_ = r.uniform(0.6, 1.0), r.uniform(1.5, 7.0), r.uniform(0, 6.3)
+            if LOOP_T:
+                f_ = round(f_ * LOOP_T) / LOOP_T         # whole cycles in a loop
+            acc += a_ * math.sin(2 * math.pi * f_ * t + ph_)
+        out.append(amp * acc / 3)
     return out
 
 
@@ -604,6 +760,13 @@ def look_at(eye, target, roll):
 def move(c, shot, t):
     """How far along its move (off -> off_end, orbit) the camera is, 0..1. With cycle: the move takes `cycle`
     seconds, then plays back, and so on (eased at each end: it settles, then goes back)."""
+    if c.get('wander'):
+        # a slow, irregular drift along the move, as an operator easing the camera round (the user, 2026-12-26: a
+        # back-and-forth every few seconds is too repetitive). Slow swings whose periods divide the film's length,
+        # so the camera is back where it started when the film loops
+        w = c['wander']
+        x = w.get('mid', 0.5) + sum(a * math.sin(2 * math.pi * t / T + ph) for a, T, ph in w['waves'])
+        return min(1.0, max(0.0, x))
     if c.get('cycle'):
         x = (t - c.get('cycle_t0', 0.0)) / c['cycle']
         k = math.floor(x)
@@ -627,12 +790,32 @@ def camera_at(shot, t, idx):
             # the offset turns around the plane through the shot (eased), as a camera circling it
             ang = math.radians(c['orbit']) * move(c, shot, t)
             f, l = f * math.cos(ang) - l * math.sin(ang), f * math.sin(ang) + l * math.cos(ang)
+        k_in = 0.0
+        if c.get('intro'):
+            import loop_flight
+            # the hero's intro: the camera starts further ahead (and aims ahead of the plane), the plane catches it up
+            # and settles into its place in the frame; eased to a stop (position, speed and acceleration all meet the
+            # loop's at t_end, where the loop takes over)
+            it = c['intro']
+            u_in = min(1.0, max(0.0, (t - (it['t_end'] - it['dur'])) / it['dur']))
+            k_in = loop_flight.catch_up(t - (it['t_end'] - it['dur']), it) if it.get('over') else (1.0 - u_in) ** it.get('power', 3)
+            f, l, up = f + k_in * it['off'][0], l + k_in * it['off'][1], up + k_in * it['off'][2]
+        if c.get('float'):
+            # a camera boat or a drone holding on the plane is never quite still: a slow float, a few centimetres,
+            # on harmonics of the loop (it comes back where it was)
+            af, al, au = c['float']
+            Tl = LOOP_T or 10.0
+            f += af * (0.7 * math.sin(2 * math.pi * t / Tl + 0.4) + 0.3 * math.sin(2 * math.pi * 3 * t / Tl + 2.1))
+            l += al * (0.6 * math.sin(2 * math.pi * 2 * t / Tl + 1.3) + 0.4 * math.sin(2 * math.pi * 5 * t / Tl + 0.2))
+            up += au * (0.6 * math.sin(2 * math.pi * 3 * t / Tl + 2.6) + 0.4 * math.sin(2 * math.pi * 7 * t / Tl + 1.0))
         eye = p + F * f + L * l + U * up
         eye.z += smoothed(t, c.get('lag', 0.0), 'pos')[2] - p.z
         if c.get('z') is not None:
             eye.z = c['z']
         Fn, Ln, Un = heading_frame(s['heading'])
         lf, ll, lu = c.get('look', (0, 0, 0))
+        if k_in:
+            lf, ll, lu = (a + k_in * b for a, b in zip((lf, ll, lu), c['intro'].get('look', (0, 0, 0))))
         target = p + Fn * lf + Ln * ll + Un * lu
         roll = c.get('roll', 0.0) * s['bank']
     else:
@@ -699,6 +882,20 @@ for i, (top, density) in enumerate(LOOK['fog_layers']):
         fnt = fmat.node_tree
         F = Expr(fnt)
         fgeo = fnt.nodes.new('ShaderNodeNewGeometry')
+        if LOOP_T:
+            fnz = fnt.nodes.new('ShaderNodeTexNoise')
+            fnz.noise_dimensions = '4D'
+            fnz.inputs['Scale'].default_value = 1.0; fnz.inputs['Detail'].default_value = 3.0; fnz.inputs['Roughness'].default_value = 0.55
+            mv, mw = loop_noise(F, fnt, fgeo.outputs['Position'], sxy * 0.5, sxy * 0.6, sz, 2.0 + i)
+            fnt.links.new(mv, fnz.inputs['Vector'])
+            F.put(fnz.inputs['W'], mw)
+            banks = F.smoothstep(0.3, 0.7, fnz.outputs['Fac'])
+            F.put(fvol.inputs['Density'], F.mul(F.add(1.0 - amt, F.mul(banks, 2 * amt)), density))
+            fmat.cycles.volume_step_rate = LOOK['fog_step'] / (0.1 * (2 * size + top + 0.5) / 3)
+            fog.data.materials.append(fmat)
+            fog.visible_shadow = False
+            mist_objects.append(fog)
+            continue
         fmap = fnt.nodes.new('ShaderNodeMapping')
         fmap.inputs['Scale'].default_value = (1 / sxy, 1 / (sxy * 0.6), 1 / sz)
         fmap.inputs['Location'].default_value = (17.3 * i, -5.1 * i, 0.0)
@@ -815,6 +1012,286 @@ if LOOK['glint'] > 0:
     glint.light_linking.blocker_collection = link_set('GlintBlockers', paper_meshes, 'EXCLUDE')
 fill_receivers = link_set('FillReceivers', paper_meshes, 'INCLUDE')
 
+
+def jet_lamp(name, strength, angle_deg, az, el_deg, color):
+    """A light on the jet only; nothing but the jet itself shades it (the paper sits at the same place). az from the
+    flight's heading, el above the horizon: where the light comes from."""
+    ob = sun_lamp(name, strength, angle_deg)
+    a_, e_ = FD.state(FD.SUN_TIME)['heading'] + math.radians(az), math.radians(el_deg)
+    d = Vector((math.cos(a_) * math.cos(e_), math.sin(a_) * math.cos(e_), math.sin(e_)))
+    ob.rotation_quaternion = (-d).to_track_quat('-Z', 'Y')
+    ob.data.color = lin(color)[:3]
+    ob.light_linking.receiver_collection = link_set(name + 'Receivers', jet_meshes, 'INCLUDE')
+    ob.light_linking.blocker_collection = link_set(name + 'Blockers', jet_meshes, 'INCLUDE')
+    return ob
+
+
+if LOOK['jet_rim'] > 0:
+    rim_ = jet_lamp('JetRim', LOOK['jet_rim'], 12.0, LOOK['jet_rim_az'], LOOK['jet_rim_el'], LOOK['sun_color'])
+    if BUILD[0]['cam'].get('intro', {}).get('bank'):
+        # leaning, the jet's belly turns to this light and would shine: it dims with the lean, so the jet stays dark
+        import loop_flight
+        it_ = BUILD[0]['cam']['intro']
+        for f_ in range(FD.frame_of(BUILD[0]['t0']) - 1, FD.frame_of(BUILD[0]['t1']) + 3):
+            b_ = abs(math.degrees(loop_flight.intro_bank((f_ - 1) / FPS - (it_['t_end'] - it_['dur']), it_)))
+            rim_.data.energy = LOOK['jet_rim'] * max(0.0, 1.0 - b_ / 3.0) ** 2
+            rim_.data.keyframe_insert('energy', frame=f_)
+if LOOK['jet_edge'] > 0:
+    jet_lamp('JetEdge', LOOK['jet_edge'], 25.0, LOOK['jet_edge_az'], LOOK['jet_edge_el'], '#a9c8e6')
+if LOOK['jet_bounce'] > 0:
+    jet_lamp('JetBounce', LOOK['jet_bounce'], 50.0, LOOK['jet_bounce_az'], LOOK['jet_bounce_el'], '#f0c794')
+
+# ------------------------------------------------------------------ the jet's effects (in its reflection only)
+
+def jet_fx_object(name, verts, faces):
+    """A mesh in the jet's own frame (its model's units), seen only in the reflection."""
+    import bmesh
+    me = bpy.data.meshes.new(name)
+    me.from_pydata(verts, [], faces)
+    me.validate()
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)          # outward: a volume needs to know its inside
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new(name, me)
+    scene.collection.objects.link(ob)
+    ob.parent = jet_rig
+    ob.visible_camera = ob.visible_diffuse = ob.visible_shadow = ob.visible_volume_scatter = False
+    ob.visible_transmission = False
+    return ob
+
+
+def tube(name, a, b, r0, r1, n_len=24, n_rad=16, sx=1.0, sz=1.0):
+    """A closed tube along +Y from point a (radius r0) to b (radius r1), elliptic (sx, sz)."""
+    verts, faces = [], []
+    for i in range(n_len + 1):
+        u = i / n_len
+        c = a.lerp(b, u)
+        r = r0 + (r1 - r0) * u
+        for j in range(n_rad):
+            th = 2 * math.pi * j / n_rad
+            verts.append((c.x + r * sx * math.cos(th), c.y, c.z + r * sz * math.sin(th)))
+    for i in range(n_len):
+        for j in range(n_rad):
+            q = i * n_rad
+            faces.append((q + j, q + (j + 1) % n_rad, q + n_rad + (j + 1) % n_rad, q + n_rad + j))
+    verts += [tuple(a), tuple(b)]
+    ia, ib = len(verts) - 2, len(verts) - 1
+    last = n_len * n_rad
+    for j in range(n_rad):
+        faces.append((ia, (j + 1) % n_rad, j))
+        faces.append((ib, last + j, last + (j + 1) % n_rad))
+    return jet_fx_object(name, verts, faces)
+
+
+def periodic_noise(E, nt, along, period, speed, other_a, other_b, scale, detail, seed):
+    """A 4D noise scrolling along one axis at `speed` (units/s) and repeating every `period` units along it,
+    the scroll a whole number of periods per loop (or simply still without a loop)."""
+    if LOOP_T:
+        speed = round(speed * LOOP_T / period) * period / LOOP_T
+    ang = E.mul(E.m('MULTIPLY_ADD', E.time(), speed, along), 2 * math.pi / period)
+    R = period / (2 * math.pi * scale)
+    vec = nt.nodes.new('ShaderNodeCombineXYZ')
+    E.put(vec.inputs['X'], E.m('MULTIPLY_ADD', E.m('COSINE', ang), R, 11.0 * seed))
+    E.put(vec.inputs['Y'], E.m('MULTIPLY_ADD', E.m('SINE', ang), R, -7.0 * seed))
+    E.put(vec.inputs['Z'], E.m('MULTIPLY_ADD', other_a, 1.0 / scale, 3.0 * seed))
+    nz = nt.nodes.new('ShaderNodeTexNoise')
+    nz.noise_dimensions = '4D'
+    nz.inputs['Scale'].default_value = 1.0
+    nz.inputs['Detail'].default_value = detail
+    nz.inputs['Roughness'].default_value = 0.55
+    nt.links.new(vec.outputs['Vector'], nz.inputs['Vector'])
+    E.put(nz.inputs['W'], E.m('MULTIPLY_ADD', other_b, 1.0 / scale, 5.0 * seed))
+    return nz.outputs['Fac']
+
+
+def flicker(E, terms):
+    """1 + a sum of sines, each frequency a whole number of cycles per loop."""
+    acc = 1.0
+    for a, f, ph in terms:
+        if LOOP_T:
+            f = round(f * LOOP_T) / LOOP_T
+        acc = E.add(acc, E.mul(E.m('SINE', E.m('MULTIPLY_ADD', E.time(), 2 * math.pi * f, ph)), a))
+    return acc
+
+
+if LOOK['jet_fx'] > 0 and len(nozzles) == 2:
+    fx = LOOK['jet_fx']
+    # --- the afterburner: a flame from each nozzle, hot and orange at the lip, shock diamonds along it, fading
+    # blue at its tail; it flickers. An emitting volume (in the model's metres: some 7 m long)
+    Lp = LOOK['ab_length']
+    for k, nz_ in enumerate(nozzles if 'a' in LOOK['jet_fx_parts'] else ()):
+        a = Vector((nz_.x, nz_.y - 0.1, nz_.z))
+        ob = tube(f'Afterburner{k}', a, a + Vector((0, Lp, 0)), 0.42, 0.22, sx=1.25, sz=0.75)
+        m = bpy.data.materials.new(f'Afterburner{k}')
+        m.use_nodes = True
+        nt = m.node_tree
+        nt.nodes.remove(next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'))
+        E = Expr(nt)
+        tc = nt.nodes.new('ShaderNodeTexCoord')
+        sp_ = nt.nodes.new('ShaderNodeSeparateXYZ')
+        nt.links.new(tc.outputs['Object'], sp_.inputs['Vector'])
+        sv = E.mul(E.add(sp_.outputs['Y'], -a.y), 1.0 / Lp)                       # 0 at the lip, 1 at the tail
+        rx = E.mul(E.add(sp_.outputs['X'], -a.x), 1 / 1.25)
+        rz = E.mul(E.add(sp_.outputs['Z'], -a.z), 1 / 0.75)
+        rad = E.m('SQRT', E.add(E.mul(rx, rx), E.mul(rz, rz)))
+        width = E.m('MULTIPLY_ADD', sv, -0.2, 0.42)                              # the flame narrows
+        core = E.m('EXPONENT', E.mul(E.m('DIVIDE', E.mul(rad, rad), E.mul(width, width, 0.35)), -1.0))
+        decay = E.m('EXPONENT', E.mul(sv, -3.2))
+        diamonds = E.add(0.55, E.mul(E.m('POWER', E.m('MAXIMUM', E.m('COSINE', E.mul(sv, 2 * math.pi * Lp / 1.15)), 0.0), 6.0),
+                                     E.m('EXPONENT', E.mul(sv, -1.6)), 1.4))
+        flick = flicker(E, [(0.07, 7.3, 0.3 + k), (0.05, 11.9, 1.7 * k), (0.04, 23.1, 0.9)])
+        lip = E.smoothstep(0.0, 0.04, sv)
+        strength = E.mul(core, decay, diamonds, flick, lip, LOOK['ab_strength'] * fx)
+        # the colour: orange at the lip, peach in the diamonds, blue at the tail
+        ramp = nt.nodes.new('ShaderNodeValToRGB')
+        els = ramp.color_ramp.elements
+        els[0].position, els[0].color = 0.0, lin('#ff8a3c')
+        els[1].position, els[1].color = 1.0, lin('#6f7dff')
+        e_ = els.new(0.35)
+        e_.color = lin('#ffd2a6')
+        E.put(ramp.inputs['Fac'], sv)
+        em = nt.nodes.new('ShaderNodeEmission')
+        nt.links.new(ramp.outputs['Color'], em.inputs['Color'])
+        E.put(em.inputs['Strength'], strength)
+        nt.links.new(em.outputs['Emission'], next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Volume'])
+        m.cycles.volume_step_rate = 0.25
+        ob.data.materials.append(m)
+    # its glow on the jet's tail (as seen in the reflection)
+    gl = bpy.data.lights.new('AfterburnerGlow', 'POINT')
+    gl.color = lin('#ff9d55')[:3]
+    gl.shadow_soft_size = 0.006
+    glo = bpy.data.objects.new('AfterburnerGlow', gl)
+    scene.collection.objects.link(glo)
+    glo.parent = jet_rig
+    glo.location = ((nozzles[0].x + nozzles[1].x) / 2, nozzles[0].y + 1.2, nozzles[0].z)
+    glo.visible_camera = glo.visible_glossy = False
+    # (a lamp's power does not follow its parent's scale: watts for the reflection's real size, a few cm away)
+    gl.energy = LOOK['ab_glow'] * fx
+    glo.light_linking.receiver_collection = link_set('GlowReceivers', jet_meshes, 'INCLUDE')
+
+    # --- the hot air: a shimmer behind the nozzles (a refracting shell with a turbulent surface that runs back)
+    a = Vector(((nozzles[0].x + nozzles[1].x) / 2, nozzles[0].y + 0.2, nozzles[0].z))
+    hob = None if 'h' not in LOOK['jet_fx_parts'] else tube('HeatHaze', a, a + Vector((0, 15.0, 0)), 1.5, 3.2, n_len=30, n_rad=24, sx=1.3, sz=0.8)
+    if hob:
+        hob.visible_transmission = True
+    hm = bpy.data.materials.new('HeatHaze')
+    hm.use_nodes = True
+    nt = hm.node_tree
+    nt.nodes.remove(next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'))
+    E = Expr(nt)
+    tc = nt.nodes.new('ShaderNodeTexCoord')
+    sp_ = nt.nodes.new('ShaderNodeSeparateXYZ')
+    nt.links.new(tc.outputs['Object'], sp_.inputs['Vector'])
+    turb = periodic_noise(E, nt, sp_.outputs['Y'], 6.0, -60.0, sp_.outputs['X'], sp_.outputs['Z'], 0.55, 4.0, 3.0)
+    bmp = nt.nodes.new('ShaderNodeBump')
+    bmp.inputs['Distance'].default_value = 0.2
+    E.put(bmp.inputs['Height'], turb)
+    sv = E.mul(E.add(sp_.outputs['Y'], -a.y), 1 / 15.0)
+    lw = nt.nodes.new('ShaderNodeLayerWeight')
+    lw.inputs['Blend'].default_value = 0.5
+    facing = E.m('SUBTRACT', 1.0, lw.outputs['Facing'])
+    fade = E.mul(E.m('POWER', facing, 2.0), E.m('EXPONENT', E.mul(sv, -2.5)), E.smoothstep(0.0, 0.05, sv))
+    E.put(bmp.inputs['Strength'], E.mul(fade, LOOK['haze_bump']))
+    rf = nt.nodes.new('ShaderNodeBsdfRefraction')
+    rf.inputs['IOR'].default_value = LOOK['haze_ior']
+    rf.inputs['Roughness'].default_value = 0.0
+    nt.links.new(bmp.outputs['Normal'], rf.inputs['Normal'])
+    trn = nt.nodes.new('ShaderNodeBsdfTransparent')
+    mx = nt.nodes.new('ShaderNodeMixShader')
+    E.put(mx.inputs['Fac'], E.m('MINIMUM', E.mul(fade, 1.5), 1.0))
+    nt.links.new(trn.outputs[0], mx.inputs[1])
+    nt.links.new(rf.outputs[0], mx.inputs[2])
+    nt.links.new(mx.outputs[0], next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Surface'])
+    if hob:
+        hob.data.materials.append(hm)
+
+    # --- the vapour from the wingtips: the vortices condense the damp dawn air into two thin trails that widen
+    # and fade behind; the vapour stays where it formed (its grain is fixed in the world, repeating per loop)
+    jv = [o.matrix_world @ v.co for o in jet_meshes for v in o.data.vertices]
+    for k, side in enumerate((-1, 1) if 't' in LOOK['jet_fx_parts'] else ()):
+        tip = max(jv, key=lambda v: v.x * side)
+        a = Vector((tip.x - side * 0.15, tip.y + 0.3, tip.z))
+        Lt = LOOK['trail_length']
+        tob = tube(f'Vapour{k}', a, a + Vector((side * 0.8, Lt, 0)), 0.18, 1.1, n_len=40, n_rad=12)
+        tmat = bpy.data.materials.new(f'Vapour{k}')
+        tmat.use_nodes = True
+        nt = tmat.node_tree
+        nt.nodes.remove(next(n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'))
+        vol = nt.nodes.new('ShaderNodeVolumePrincipled')
+        vol.inputs['Color'].default_value = lin('#f4f6f7')
+        vol.inputs['Anisotropy'].default_value = 0.6
+        E = Expr(nt)
+        tc = nt.nodes.new('ShaderNodeTexCoord')
+        sp_ = nt.nodes.new('ShaderNodeSeparateXYZ')
+        nt.links.new(tc.outputs['Object'], sp_.inputs['Vector'])
+        sv = E.mul(E.add(sp_.outputs['Y'], -a.y), 1.0 / Lt)
+        cx = E.add(sp_.outputs['X'], -a.x, E.mul(sv, -side * 0.8))
+        cz = E.add(sp_.outputs['Z'], -a.z)
+        r = E.m('MULTIPLY_ADD', sv, 0.55, 0.08)                                   # the vortex's core widens
+        rad2 = E.m('DIVIDE', E.add(E.mul(cx, cx), E.mul(cz, cz)), E.mul(r, r))
+        prof = E.m('EXPONENT', E.mul(rad2, -1.0))
+        wgeo = nt.nodes.new('ShaderNodeNewGeometry')
+        if LOOP_T:
+            gv, gw = loop_noise(E, nt, wgeo.outputs['Position'], 0.012, 0.012, 0.012, 4.0 + k)
+            grain_n = nt.nodes.new('ShaderNodeTexNoise')
+            grain_n.noise_dimensions = '4D'
+            grain_n.inputs['Scale'].default_value = 1.0; grain_n.inputs['Detail'].default_value = 2.0
+            nt.links.new(gv, grain_n.inputs['Vector'])
+            E.put(grain_n.inputs['W'], gw)
+        else:
+            grain_n = nt.nodes.new('ShaderNodeTexNoise')
+            grain_n.inputs['Scale'].default_value = 80.0; grain_n.inputs['Detail'].default_value = 4.0
+            nt.links.new(wgeo.outputs['Position'], grain_n.inputs['Vector'])
+        grain = E.smoothstep(0.32, 0.68, grain_n.outputs['Fac'])
+        along = E.mul(E.smoothstep(0.0, 0.02, sv), E.m('EXPONENT', E.mul(sv, -3.0)))
+        thin = E.m('DIVIDE', 0.08 * 0.08, E.mul(r, r))                               # the same vapour, spread wider
+        dens = E.mul(prof, along, grain, E.m('MINIMUM', E.m('SQRT', thin), 1.0), LOOK['trail_density'] * fx)
+        if LOOK['trail_mode'] == 'surface':
+            # the same vapour, without marching through it: on the tube's front face, the depth of vapour a ray
+            # crosses at that point (a gaussian core, seen across: the further from the axis, the less)
+            lw = nt.nodes.new('ShaderNodeLayerWeight')
+            lw.inputs['Blend'].default_value = 0.5
+            f_ = E.m('SUBTRACT', 1.0, lw.outputs['Facing'])                          # |cos| of the view on the face
+            R_ = E.m('MULTIPLY_ADD', sv, 1.1 - 0.18, 0.18)                            # the tube's radius here
+            q_ = E.m('DIVIDE', R_, r)
+            across = E.m('EXPONENT', E.mul(E.mul(q_, q_), E.m('SUBTRACT', E.mul(f_, f_), 1.0)))
+            tau = E.mul(across, along, grain, E.m('DIVIDE', 0.08, r), LOOK['trail_tau'] * fx)
+            alpha = E.m('SUBTRACT', 1.0, E.m('EXPONENT', E.mul(tau, -1.0)))
+            cdot = nt.nodes.new('ShaderNodeVectorMath')
+            cdot.operation = 'DOT_PRODUCT'
+            nt.links.new(wgeo.outputs['Incoming'], cdot.inputs[0])
+            cdot.inputs[1].default_value = -sun_b
+            g = 0.6
+            hg = E.m('DIVIDE', (1 - g * g) / (4 * math.pi), E.m('POWER', E.m('MULTIPLY_ADD', cdot.outputs['Value'], -2 * g, 1 + g * g), 1.5))
+            em = nt.nodes.new('ShaderNodeEmission')
+            em.inputs['Color'].default_value = lin(LOOK['sun_color'])
+            E.put(em.inputs['Strength'], E.m('MULTIPLY_ADD', hg, LOOK['sun_strength'] * LOOK['trail_glow'], LOOK['trail_ambient']))
+            trn = nt.nodes.new('ShaderNodeBsdfTransparent')
+            mx = nt.nodes.new('ShaderNodeMixShader')
+            E.put(mx.inputs['Fac'], E.mul(alpha, E.m('SUBTRACT', 1.0, wgeo.outputs['Backfacing'])))
+            nt.links.new(trn.outputs[0], mx.inputs[1])
+            nt.links.new(em.outputs[0], mx.inputs[2])
+            nt.links.new(mx.outputs[0], next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Surface'])
+            tob.data.materials.append(tmat)
+            nt.nodes.remove(vol)
+            continue
+        E.put(vol.inputs['Density'], dens)
+        # the low sun through it (as the spray: inside the mist, its light is added as an emission)
+        cdot = nt.nodes.new('ShaderNodeVectorMath')
+        cdot.operation = 'DOT_PRODUCT'
+        nt.links.new(wgeo.outputs['Incoming'], cdot.inputs[0])
+        cdot.inputs[1].default_value = -sun_b
+        g = 0.6
+        hg = E.m('DIVIDE', (1 - g * g) / (4 * math.pi), E.m('POWER', E.m('MULTIPLY_ADD', cdot.outputs['Value'], -2 * g, 1 + g * g), 1.5))
+        E.put(vol.inputs['Emission Strength'], E.mul(dens, hg, LOOK['sun_strength'] * LOOK['trail_glow']))
+        vol.inputs['Emission Color'].default_value = lin(LOOK['sun_color'])
+        nt.links.new(vol.outputs['Volume'], next(n for n in nt.nodes if n.type == 'OUTPUT_MATERIAL').inputs['Volume'])
+        tmat.cycles.volume_step_rate = LOOK['trail_step']
+        tob.data.materials.append(tmat)
+    print(f"[film] jet effects: afterburner, hot air, wingtip vapour (x{fx})")
+
 # ------------------------------------------------------------------ the spray, torn off by the blown air (from the simulation)
 # Where the air blown down by the wings is fresh and strong it tears a fine spray off the water
 # (tools/blender/wake_sim.py computes where and how much):
@@ -896,6 +1373,16 @@ if WAKE_DIR and LOOK['spray'] > 0 and os.path.exists(os.path.join(WAKE_DIR, f'ch
     fresh = P.m('MAXIMUM', P.m('DIVIDE', P.add(air, -LOOK['spray_air_min']), 1.0 - LOOK['spray_air_min']), 0.0)
 
     def billows(size, detail, rate, lo, hi, seed):
+        if LOOP_T:
+            nz = pnt.nodes.new('ShaderNodeTexNoise')
+            nz.noise_dimensions = '4D'
+            nz.inputs['Scale'].default_value = 1.0
+            nz.inputs['Detail'].default_value = detail
+            nz.inputs['Roughness'].default_value = 0.6
+            bv, bw = loop_noise(P, pnt, pgeo.outputs['Position'], size, size, size * 0.7, seed)
+            pnt.links.new(bv, nz.inputs['Vector'])
+            P.put(nz.inputs['W'], bw)
+            return P.smoothstep(lo, hi, nz.outputs['Fac'])
         mp = pnt.nodes.new('ShaderNodeMapping')
         mp.inputs['Scale'].default_value = (1 / size, 1 / size, 1 / (size * 0.7))
         drift = (wind.x * 0.12, wind.y * 0.12, 0.02)
@@ -1017,6 +1504,12 @@ import numpy as np  # noqa: E402
 
 frames = list(range(0, max(N_FRAMES, max(FD.frame_of(sh['t1']) for sh in BUILD)) + 3))
 states = {f: FD.state((f - 1) / FPS) for f in frames}
+if BUILD[0]['cam'].get('intro', {}).get('bank'):         # the hero's intro: the plane and the jet lean, then level out
+    import loop_flight
+    it_ = BUILD[0]['cam']['intro']
+    for f in frames:
+        b_ = loop_flight.intro_bank((f - 1) / FPS - (it_['t_end'] - it_['dur']), it_)
+        states[f] = dict(states[f], bank=states[f]['bank'] + b_, bank_steady=states[f]['bank_steady'] + b_)
 
 
 def jet_state(s):
@@ -1075,12 +1568,12 @@ for idx, shot in enumerate(BUILD):
     cd.clip_start, cd.clip_end = 0.005, 6000
     cd.dof.use_dof = True
     cd.dof.focus_object = paper_rig
-    cd.dof.aperture_fstop = c['fstop']
+    cd.dof.aperture_fstop = LOOK['fstop'] or c['fstop']
     cam = bpy.data.objects.new(cd.name, cd)
     scene.collection.objects.link(cam)
     cam.rotation_mode = 'QUATERNION'
     f0, f1 = FD.frame_of(shot['t0']), FD.frame_of(shot['t1']) - 1
-    for f in range(f0 - 1, f1 + 2):
+    for f in range(f0 - 1, f1 + 4):          # (a little past the end: motion blur, the loop's check)
         l, q, _ = camera_at(shot, (f - 1) / FPS, idx).decompose()
         cam.location, cam.rotation_quaternion = l, q
         cam.keyframe_insert('location', frame=f)
@@ -1102,7 +1595,7 @@ for idx, shot in enumerate(BUILD):
         aim.up_axis = 'UP_Y'
         fill.visible_camera = fill.visible_glossy = False
         fill.light_linking.receiver_collection = fill_receivers
-        for f, e in ((f0 - 1, 0.0), (f0, LOOK['fill_power']), (f1, LOOK['fill_power']), (f1 + 1, 0.0)):
+        for f, e in ((f0 - 1, 0.0), (f0, LOOK['fill_power']), (f1, LOOK['fill_power']), (f1 + (3 if LOOP_T else 1), 0.0)):
             fdata.energy = e
             fdata.keyframe_insert('energy', frame=f)
         for fc in fdata.animation_data.action.fcurves:
@@ -1139,7 +1632,7 @@ except Exception:  # noqa: BLE001
     pass
 cy.max_bounces = 8
 cy.diffuse_bounces, cy.glossy_bounces, cy.transmission_bounces = 3, 4, 4
-cy.volume_bounces = 2 if QUALITY == 'final' else 1
+cy.volume_bounces = LOOK['volume_bounces'] if LOOK.get('volume_bounces') is not None else (2 if QUALITY == 'final' else 1)
 cy.transparent_max_bounces = 8
 cy.caustics_reflective = cy.caustics_refractive = False
 cy.blur_glossy = 1.0
@@ -1175,7 +1668,28 @@ if LOOK['vignette'] > 0:
     vmul = ct.nodes.new('CompositorNodeMixRGB')
     vmul.blend_type = 'MULTIPLY'
     vmul.inputs['Fac'].default_value = 1.0
-    ct.links.new(rl.outputs['Image'], vmul.inputs[1])
+    img = rl.outputs['Image']
+    if LOOK['dispersion'] > 0:
+        ld = ct.nodes.new('CompositorNodeLensdist')
+        ct.links.new(img, ld.inputs['Image'])
+        ld.inputs['Dispersion'].default_value = LOOK['dispersion']
+        ld.inputs['Distortion'].default_value = 0.0
+        img = ld.outputs['Image']
+    if LOOK['bloom'] > 0:
+        gn = ct.nodes.new('CompositorNodeGlare')
+        try:
+            gn.glare_type = 'BLOOM'
+        except TypeError:
+            gn.glare_type = 'FOG_GLOW'
+        for name, val in (('Threshold', LOOK['bloom_threshold']), ('Strength', LOOK['bloom']), ('Size', LOOK['bloom_size'])):
+            if name in gn.inputs:
+                gn.inputs[name].default_value = val
+        if 'Threshold' not in gn.inputs and hasattr(gn, 'threshold'):
+            gn.threshold = LOOK['bloom_threshold']
+            gn.mix = -1.0 + 2.0 * min(1.0, LOOK['bloom'])
+        ct.links.new(img, gn.inputs['Image'])
+        img = gn.outputs['Image']
+    ct.links.new(img, vmul.inputs[1])
     ct.links.new(vmap.outputs['Value'], vmul.inputs[2])
     ct.links.new(vmul.outputs['Image'], comp.inputs['Image'])
 
@@ -1202,6 +1716,10 @@ if SAVE:
     bpy.ops.wm.save_as_mainfile(filepath=path)
     print('[film] saved', path)
 
+if arg('crop'):                           # part of the frame only, to work on a detail: left,right,bottom,top (0-1)
+    r_ = scene.render
+    r_.use_border = r_.use_crop_to_border = True
+    r_.border_min_x, r_.border_max_x, r_.border_min_y, r_.border_max_y = (float(v) for v in str(arg('crop')).split(','))
 if arg('list') and not arg('norender'):
     # chosen frames only (the stock's stills: start, middle and end of a shot)
     os.makedirs(OUT, exist_ok=True)
@@ -1239,6 +1757,8 @@ elif not arg('norender'):
         json.dump({'fps': FPS, 'shots': shot_frames}, fh, indent=1)
     scene.frame_start, scene.frame_end = f0, f1
     scene.frame_step = int(arg('step', 1))
+    if arg('keep'):                      # a render taken up again: the frames already written are kept
+        scene.render.use_overwrite = False
     scene.render.use_persistent_data = True
     scene.render.filepath = os.path.join(OUT, 'f####')
     t0 = time.time()

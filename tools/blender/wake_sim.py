@@ -81,6 +81,8 @@ WAKE = {
     'gamma0': 0.08,          # 1/s: a slow overall decay
     'gain': 1.0,             # all the pushes times this (the shot's own setting: film_data, wake=...)
     'chop': 1.0,             # horizontal displacement: 1 is linear theory's circles (the water's own motion)
+    'loop': 0.0,             # s: the hero's loop (loop_flight): the turbulence and the spray come back as they were
+                             # after this long, so the simulated water does too (0: no loop)
 }
 SHOT = next(s for s in FD.SHOTS + getattr(FD, 'EXTRA_SHOTS', []) if s['name'] == arg('shot'))
 WAKE.update(SHOT.get('wake', {}))
@@ -226,6 +228,24 @@ NOISE_SPEC = (K / k0) ** 2 * np.exp(-(K / k0) ** 2)                 # a band aro
 nrng = np.random.default_rng(7)
 _probe = np.fft.irfft2(NOISE_SPEC * (nrng.standard_normal(K.shape) + 1j * nrng.standard_normal(K.shape)), s=(NY, NX))
 NOISE_SPEC /= np.sqrt((_probe ** 2).mean())                         # unit r.m.s. in space
+LOOP = WAKE['loop']
+if LOOP:
+    # the turbulence over one loop: n(i) = sqrt(i/N) A(i) + sqrt(1 - i/N) B(i), where A starts from a fixed draw
+    # and B starts where A ends after N steps: n is the same at i = 0 and i = N, and keeps its strength (A and B
+    # are unrelated within a loop). A and B are drawn again, the same, at each loop
+    N_LOOP = int(round(LOOP / DT))
+    assert abs(N_LOOP * DT - LOOP) < 1e-9
+    SHIFT_STEP = None                      # the domain's move per step (constant: a straight flight)
+
+    def loop_draw(seed, i):
+        r = np.random.default_rng((seed, i + 1))       # (i = -1: the first draw)
+        return r.standard_normal(K.shape) + 1j * r.standard_normal(K.shape)
+
+    def loop_a0():
+        return NOISE_SPEC * loop_draw(11, -1) / math.sqrt(2)
+
+    def loop_phase(t):
+        return int(round((t % LOOP) / DT)) % N_LOOP
 LAY_NORM = FD.SPEED * DT / (0.03 * math.sqrt(2 * math.pi))         # a fresh trail at full ground effect reads 1
 n_steps = int(round(((F1 - 1) / FPS - T_START) / DT))
 centre = domain_center(T_START)
@@ -246,11 +266,26 @@ def write_exr(path, rgba):
     o.close()
 
 
+if LOOP:
+    _d = domain_center(DT) - domain_center(0.0)
+    SHIFT_STEP = np.exp(1j * ky * _d[1])[:, None] * np.exp(1j * kx * _d[0])[None, :]
+    _c = time.time()
+    loop_AN = loop_a0()
+    for i in range(N_LOOP):
+        loop_AN = (NOISE_A * loop_AN + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * loop_draw(11, i)) * SHIFT_STEP
+    # the run starts mid-loop (the warm-up): A and B brought to that phase the same way
+    loop_A, loop_B = loop_a0(), loop_AN.copy()
+    for i in range(loop_phase(T_START)):
+        loop_A = (NOISE_A * loop_A + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * loop_draw(11, i)) * SHIFT_STEP
+        loop_B = (NOISE_A * loop_B + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * loop_draw(12, i)) * SHIFT_STEP
+    print(f'[wake] loop of {LOOP} s: turbulence prepared in {time.time() - _c:.0f} s', flush=True)
+
 for step in range(n_steps + 1):
     t = T_START + step * DT
     # droplets: sampled once per film frame, from 1.5 s before the shot (the oldest still in the air)
     fr = (t * FPS) + 1
-    if abs(fr - round(fr)) < 1e-6 and t >= (F0 - 1) / FPS - 1.5 and round(fr) <= F1:
+    in_window = (0.0 <= t < LOOP) if LOOP else (t >= (F0 - 1) / FPS - 1.5 and round(fr) <= F1)
+    if WAKE['drop_flux'] > 0 and abs(fr - round(fr)) < 1e-6 and in_window:
         sp = np.sqrt(np.clip(np.fft.irfft2(trail, s=(NY, NX)) * LAY_NORM, 0, 1.5))
         # droplets torn off over the coming frame, where the air is fresh (w: how much beyond the threshold)
         w = np.clip(sp - WAKE['drop_min_air'], 0, None) ** 2
@@ -320,8 +355,17 @@ for step in range(n_steps + 1):
     p, lay = pressure(t + DT / 2, centre)
     trail = (trail * TRAIL_DECAY + np.fft.rfft2(lay)) * SPREAD
     tage = (tage * TRAIL_DECAY + trail * DT) * SPREAD
-    xi = nrng.standard_normal(K.shape) + 1j * nrng.standard_normal(K.shape)
-    noise = NOISE_A * noise + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * xi
+    if LOOP:
+        i = loop_phase(t)
+        if i == 0:
+            loop_A, loop_B = loop_a0(), loop_AN.copy()
+        w_ = i / N_LOOP
+        noise = math.sqrt(w_) * loop_A + math.sqrt(1 - w_) * loop_B
+        loop_A = (NOISE_A * loop_A + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * loop_draw(11, i)) * SHIFT_STEP
+        loop_B = (NOISE_A * loop_B + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * loop_draw(12, i)) * SHIFT_STEP
+    else:
+        xi = nrng.standard_normal(K.shape) + 1j * nrng.standard_normal(K.shape)
+        noise = NOISE_A * noise + math.sqrt(1 - NOISE_A ** 2) * NOISE_SPEC * xi
     tr = np.fft.irfft2(trail, s=(NY, NX)) * SPONGE          # (the trail map leaves through the borders too)
     trail = np.fft.rfft2(tr)
     tage = np.fft.rfft2(np.fft.irfft2(tage, s=(NY, NX)) * SPONGE)
@@ -351,6 +395,20 @@ for step in range(n_steps + 1):
         v = np.fft.irfft2(vel, s=(NY, NX)) * SPONGE
         eta, vel = np.fft.rfft2(e), np.fft.rfft2(v)
 
+if drops['x'] and LOOP:
+    D = {k: np.concatenate(v) for k, v in drops.items()}
+    move = np.array(FD.state(LOOP)['pos'][:2]) - np.array(FD.state(0.0)['pos'][:2])
+    late = D['tb'] >= LOOP - 1.7                     # still in the air when the loop starts again
+    early = D['tb'] < 0.2
+    parts = [D]
+    for sel, sgn in ((late, -1), (early, 1)):
+        c = {k: v[sel].copy() for k, v in D.items()}
+        c['tb'] += sgn * LOOP
+        c['x'] += sgn * move[0]
+        c['y'] += sgn * move[1]
+        parts.append(c)
+    drops = {k: [p[k] for p in parts] for k in D}
+    print(f"[wake] loop: {len(D['tb'])} droplets in one loop, {late.sum()} copied before it, {early.sum()} after")
 if drops['x']:
     np.savez_compressed(os.path.join(OUT, 'drops.npz'), **{k: np.concatenate(v).astype(np.float32) for k, v in drops.items()})
     print(f"[wake] droplets: {sum(n_drops_frame)} ({np.mean(n_drops_frame) * FPS:.0f} per second)")
